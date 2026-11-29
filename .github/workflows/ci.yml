@@ -1,0 +1,72 @@
+name: CI
+
+# The extension's grammars and language configurations are what gen.py
+# makes from the vscode-limbo commit pinned below; the VSIX builds with
+# Visual Studio's own tools on Windows and holds what Visual Studio will
+# load; it is kept as an artifact (limbo-vsix) to upload to the
+# Visual Studio Marketplace.
+
+on:
+  push:
+    branches: ['main']
+  pull_request:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  generated:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    env:
+      VSCODE_LIMBO_REF: 3c8adcbb8e625bf74d18828d57486543db3cfd67
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        path: visualstudio-limbo
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        repository: infernode-os/vscode-limbo
+        ref: ${{ env.VSCODE_LIMBO_REF }}
+        path: vscode-limbo
+    - name: Generated files up to date, manifest and project well formed
+      run: |
+        python3 visualstudio-limbo/gen.py -c "$PWD/vscode-limbo"
+        python3 -c "import xml.dom.minidom as m; m.parse('visualstudio-limbo/src/source.extension.vsixmanifest'); m.parse('visualstudio-limbo/src/Limbo.csproj')"
+
+  vsix:
+    runs-on: windows-2022
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+    - name: Build the VSIX
+      shell: pwsh
+      run: |
+        $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+        $msbuild = & $vswhere -latest -requires Microsoft.Component.MSBuild -find 'MSBuild\**\Bin\MSBuild.exe' | Select-Object -First 1
+        & $msbuild src\Limbo.csproj -restore -p:Configuration=Release -v:minimal
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    - name: Check what it holds
+      shell: pwsh
+      run: |
+        $vsix = Get-ChildItem -Recurse src\bin\Release -Filter *.vsix | Select-Object -First 1
+        if (-not $vsix) { throw "no .vsix built" }
+        Copy-Item $vsix.FullName limbo.zip
+        Expand-Archive limbo.zip out
+        $want = 'extension.vsixmanifest', 'manifest.json', 'catalog.json', 'languages.pkgdef',
+          'Grammars\limbo.tmLanguage.json', 'Grammars\inferno-sh.tmLanguage.json', 'Grammars\mk.tmLanguage.json',
+          'limbo-language-configuration.json', 'inferno-sh-language-configuration.json', 'mk-language-configuration.json',
+          'Resources\LICENSE', 'Resources\icon.png'
+        $missing = $want | Where-Object { -not (Test-Path (Join-Path out $_)) }
+        Get-ChildItem -Recurse out | ForEach-Object { $_.FullName.Substring((Resolve-Path out).Path.Length + 1) }
+        if ($missing) { throw "missing from the VSIX: $($missing -join ', ')" }
+        if (Test-Path out\InferNodeLimbo.dll) { throw "an assembly in the VSIX: it has no code" }
+        Copy-Item $vsix.FullName "InferNode.Limbo-$((Select-Xml -Path src\source.extension.vsixmanifest -XPath '//*[local-name()=''Identity'']').Node.Version).vsix"
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: limbo-vsix
+        path: InferNode.Limbo-*.vsix

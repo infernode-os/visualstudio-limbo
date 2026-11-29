@@ -1,0 +1,13 @@
+; The Limbo extension's registration: Visual Studio's TextMate support
+; loads every grammar in Grammars, and each grammar's language
+; configuration (comment toggling, brackets, indenting) by its scope.
+[$RootKey$\TextMate\Repositories]
+"InferNodeLimbo"="$PackageFolder$\Grammars"
+
+[$RootKey$\TextMate\LanguageConfiguration\GrammarMapping]
+"source.limbo"="$PackageFolder$\limbo-language-configuration.json"
+"source.inferno-sh"="$PackageFolder$\inferno-sh-language-configuration.json"
+"source.mk"="$PackageFolder$\mk-language-configuration.json"
+
+[$RootKey$\ShellFileAssociations\.b]
+"DefaultIconMoniker"="KnownMonikers.TextFile"
