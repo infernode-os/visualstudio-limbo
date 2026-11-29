@@ -47,6 +47,19 @@ python3 gen.py path/to/vscode-limbo
 
 `gen.py -c` checks they are up to date (CI runs it).
 
+## Releasing
+
+Actions > Release > Run workflow, with the version: it sets the version
+in the manifest, tags `v<version>`, builds and checks the VSIX from the
+tag and publishes it to the Visual Studio Marketplace, by
+`publishManifest.json` (the item is `InferNode.limbo-visualstudio`; the
+VS Code extension is `InferNode.limbo`). The secret `VSCE_PAT`, an Azure
+DevOps token with Marketplace > Manage, must be set.
+
+Every night `sync.yml` makes the grammars again from vscode-limbo's main;
+when they changed it opens a pull request (`sync/vscode-limbo`) with them
+and the pin moved. Merge it and release.
+
 ## Notices
 
 Inferno® Operating System, originally by Bell Labs (Lucent), then Vita

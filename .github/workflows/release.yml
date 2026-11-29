@@ -1,0 +1,68 @@
+name: Release
+
+# Actions > Release > Run workflow, with the version (0.1.1): the
+# version goes into the manifest, is committed and tagged v<version> on
+# main, and ci.yml then builds the VSIX from the tag, checks it and
+# publishes it to the Visual Studio Marketplace (secret VSCE_PAT, an
+# Azure DevOps token with Marketplace > Manage).
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: The version to release, as 0.1.1
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  tag:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        ref: main
+    - name: Version, commit and tag
+      id: tag
+      env:
+        VERSION: ${{ inputs.version }}
+      run: |
+        echo "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || { echo "::error::$VERSION is not a version (0.1.1)"; exit 1; }
+        tag="v$VERSION"
+        git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null && { echo "::error::$tag exists already"; exit 1; }
+        python3 - <<'PY'
+        import os, re, sys
+        v = os.environ['VERSION']
+        p = 'src/source.extension.vsixmanifest'
+        s = open(p, encoding='utf-8').read()
+        old = re.search(r'(<Identity [^>]*Version=")([^"]*)(")', s)
+        key = lambda x: tuple(int(n) for n in x.split('.'))
+        if key(v) < key(old.group(2)):
+            sys.exit('::error::%s is before %s' % (v, old.group(2)))
+        open(p, 'w', encoding='utf-8', newline='').write(s[:old.start(2)] + v + s[old.end(2):])
+        PY
+        git config user.name "github-actions[bot]"
+        git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+        git diff --quiet || git commit -qam "Release $VERSION"
+        git tag -a "$tag" -m "Release $VERSION"
+        git push origin HEAD:main "$tag"
+        echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+  publish:
+    needs: tag
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci.yml
+    with:
+      ref: ${{ needs.tag.outputs.tag }}
+    secrets: inherit
