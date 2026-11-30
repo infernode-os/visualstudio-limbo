@@ -12,12 +12,13 @@ on:
     tags: ['v*']
   pull_request:
   workflow_dispatch:
-  # release.yml calls this to build, check and publish the tag it made
+  # release.yml calls this to build and check the tag it made, then
+  # publishes what it built
   # (a tag pushed by a workflow starts no workflow of its own)
   workflow_call:
     inputs:
       ref:
-        description: The tag to build and publish, v<version>
+        description: The tag to build, v<version>
         type: string
         required: true
 
@@ -54,7 +55,6 @@ jobs:
     env:
       # a release: a version tag pushed, or release.yml's call with its tag
       RELEASE_TAG: ${{ inputs.ref || (startsWith(github.ref, 'refs/tags/v') && github.ref_name) || '' }}
-      VSCE_PAT: ${{ secrets.VSCE_PAT }}
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
@@ -92,14 +92,3 @@ jobs:
       run: |
         $v = (Select-Xml -Path src\source.extension.vsixmanifest -XPath '//*[local-name()=''Identity'']').Node.Version
         if ($env:RELEASE_TAG -ne "v$v") { throw "tag $env:RELEASE_TAG, the manifest says $v" }
-        if (-not $env:VSCE_PAT) { throw "no VSCE_PAT secret: $env:RELEASE_TAG cannot go to the Visual Studio Marketplace" }
-    - name: Publish to the Visual Studio Marketplace
-      if: env.RELEASE_TAG != ''
-      shell: pwsh
-      run: |
-        # VsixPublisher comes with the build tools package the build restored
-        $pub = Get-ChildItem "$env:USERPROFILE\.nuget\packages\microsoft.vssdk.buildtools" -Recurse -Filter VsixPublisher.exe | Select-Object -First 1
-        if (-not $pub) { throw "no VsixPublisher.exe in the build tools package" }
-        $vsix = Get-ChildItem InferNode.Limbo-*.vsix | Select-Object -First 1
-        & $pub.FullName publish -payload $vsix.FullName -publishManifest publishManifest.json -personalAccessToken $env:VSCE_PAT
-        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

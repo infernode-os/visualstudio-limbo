@@ -53,8 +53,11 @@ Actions > Release > Run workflow, with the version: it sets the version
 in the manifest, tags `v<version>`, builds and checks the VSIX from the
 tag and publishes it to the Visual Studio Marketplace, by
 `publishManifest.json` (the item is `InferNode.limbo-visualstudio`; the
-VS Code extension is `InferNode.limbo`). The secret `VSCE_PAT`, an Azure
-DevOps token with Marketplace > Manage, must be set.
+VS Code extension is `InferNode.limbo`). The Marketplace lets it in by
+trusted publishing: the publisher's policy names `infernode-os`,
+`visualstudio-limbo` and `release.yml`, and no token is kept. Run the
+workflow with "check" and no version to try it without releasing
+anything.
 
 Every night `sync.yml` makes the grammars again from vscode-limbo's main;
 when they changed it opens a pull request (`sync/vscode-limbo`) with them

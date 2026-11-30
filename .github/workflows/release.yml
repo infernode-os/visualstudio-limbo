@@ -2,17 +2,31 @@ name: Release
 
 # Actions > Release > Run workflow, with the version (0.1.1): the
 # version goes into the manifest, is committed and tagged v<version> on
-# main, and ci.yml then builds the VSIX from the tag, checks it and
-# publishes it to the Visual Studio Marketplace (secret VSCE_PAT, an
-# Azure DevOps token with Marketplace > Manage).
+# main, ci.yml builds the VSIX from the tag and checks it, and this
+# publishes it to the Visual Studio Marketplace.
+#
+# The Marketplace takes it by trusted publishing (OIDC), no token: the
+# publisher InferNode has a policy for infernode-os /
+# visualstudio-limbo / release.yml. VsixPublisher has -oidc from the
+# build tools 18.12; the VSIX still builds with 17.14 (VS 2022), so the
+# publisher alone is fetched, by its hash.
+#
+# "check" (no version) releases nothing: it makes the Marketplace's
+# token exchange and shows VsixPublisher's arguments, so a release is
+# known to go through before one is made.
 
 on:
   workflow_dispatch:
     inputs:
       version:
-        description: The version to release, as 0.1.1
-        required: true
+        description: The version to release, as 0.1.1 (empty with check)
+        required: false
         type: string
+        default: ''
+      check:
+        description: Only check that publishing would be let in; release nothing
+        type: boolean
+        default: false
 
 permissions: {}
 
@@ -20,8 +34,60 @@ concurrency:
   group: release
   cancel-in-progress: false
 
+env:
+  # Microsoft.VSSDK.BuildTools, for VsixPublisher.exe alone
+  VSSDK_VERSION: '18.12.1606'
+  VSSDK_SHA256: 'e0e10656ae1c838d82e1ed68b71c880fb7b9f314698607e581e355a0772eaa6e'
+
 jobs:
+  check:
+    if: inputs.check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+    - name: The Marketplace exchanges this workflow's OIDC token
+      run: |
+        # vsce's code for the same exchange, which is the whole of the
+        # authorization: the policy is the publisher's, whatever tool asks
+        d=$(mktemp -d)
+        npm install --silent --prefix "$d" @vscode/vsce@4.1.1
+        D="$d" node -e '
+          const o = require(process.env.D + "/node_modules/@vscode/vsce/out/oidc.js");
+          o.getOIDCCredential("InferNode").then(
+            c => console.log("exchanged: a Marketplace credential for InferNode (" + c.length + " characters)"),
+            e => { console.log("::error::" + e.message); process.exit(1); });
+        '
+    - name: The claims the Marketplace was shown
+      if: always()
+      run: |
+        curl -sS -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=check" | node -e '
+          const t = JSON.parse(require("fs").readFileSync(0, "utf8")).value;
+          const c = JSON.parse(Buffer.from(t.split(".")[1], "base64url").toString());
+          for (const k of ["repository", "workflow_ref", "job_workflow_ref", "ref", "environment"]) console.log(k + ": " + (c[k] ?? "(none)"));'
+
+  publisher:
+    if: inputs.check
+    runs-on: windows-2022
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+    - name: VsixPublisher's arguments
+      shell: pwsh
+      run: |
+        Invoke-WebRequest "https://api.nuget.org/v3-flatcontainer/microsoft.vssdk.buildtools/$env:VSSDK_VERSION/microsoft.vssdk.buildtools.$env:VSSDK_VERSION.nupkg" -OutFile vssdk.zip
+        if ((Get-FileHash vssdk.zip -Algorithm SHA256).Hash -ne $env:VSSDK_SHA256) { throw "the build tools package is not the one pinned" }
+        Expand-Archive vssdk.zip vssdk
+        $pub = 'vssdk\tools\vssdk\bin\VsixPublisher.exe'
+        & $pub
+        & $pub publish -?
+        & $pub publish -help
+        exit 0
+
   tag:
+    if: ${{ !inputs.check }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -58,11 +124,34 @@ jobs:
         git push origin HEAD:main "$tag"
         echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
-  publish:
+  build:
     needs: tag
     permissions:
       contents: read
     uses: ./.github/workflows/ci.yml
     with:
       ref: ${{ needs.tag.outputs.tag }}
-    secrets: inherit
+
+  publish:
+    needs: [tag, build]
+    runs-on: windows-2022
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        ref: ${{ needs.tag.outputs.tag }}
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: limbo-vsix
+    - name: Publish to the Visual Studio Marketplace
+      shell: pwsh
+      run: |
+        Invoke-WebRequest "https://api.nuget.org/v3-flatcontainer/microsoft.vssdk.buildtools/$env:VSSDK_VERSION/microsoft.vssdk.buildtools.$env:VSSDK_VERSION.nupkg" -OutFile vssdk.zip
+        if ((Get-FileHash vssdk.zip -Algorithm SHA256).Hash -ne $env:VSSDK_SHA256) { throw "the build tools package is not the one pinned" }
+        Expand-Archive vssdk.zip vssdk
+        $vsix = Get-ChildItem InferNode.Limbo-*.vsix | Select-Object -First 1
+        & vssdk\tools\vssdk\bin\VsixPublisher.exe publish -payload $vsix.FullName -publishManifest publishManifest.json -oidc
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
